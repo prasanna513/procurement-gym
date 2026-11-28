@@ -86,12 +86,52 @@ and loses more as cases get harder. On early payment, a script that already know
 within 1% of the optimum. What that task tests is whether a model can *apply* the rules (day
 counts, terms, carry cost, holds), and the exact optimum keeps the score honest when it does.
 
+## Model baselines
+
+Mean reward of models served through OpenRouter, before any training. Each cell is 200 held-out
+test episodes (seeds from 20,000,000), run with provider default settings, temperature 0, at most
+16,000 output tokens per call, and at most 10 turns on the agent task.
+
+| Model | invoice_agent | invoice_exceptions | early_payment |
+|---|---:|---:|---:|
+| gpt-oss-120b | 0.989 | 0.987 | 0.960 |
+| Inkling 2 Mini | 0.983 | 0.994 | 0.804 |
+| Nemotron 3 Nano 30B A3B | 0.981* | 0.940 | 0.820 |
+| gpt-oss-20b | 0.915 | 0.940 | 0.843 |
+| Gemma 4 26B A4B | 0.650 | 0.650 | 0.472 |
+
+\* 198 episodes: the provider rejected two requests, which are excluded.
+
+Where the models separate:
+
+- **On early payment the output budget is part of the test.** Some reasoning models spend all
+  16,000 output tokens on the date and interest arithmetic and never answer. Inkling 2 Mini does
+  this on 39 of 200 runs, Nemotron 3 Nano on 28, gpt-oss-20b on 16 and gpt-oss-120b on 1, and each
+  of those runs scores 0.
+  - On the runs where they do answer, the three models score 0.999, 0.953 and 0.916, so most of
+    their gap to gpt-oss-120b is reasoning length, not wrong plans.
+  - Gemma 4's low score is not about budget. It plans badly: 0.472 overall, and 0.244 on hard
+    runs.
+- **The payable amount** is the weakest part of invoice review. On the agent task gpt-oss-20b
+  gets the decision right in 97% of episodes but the amount owed in 76%; Gemma 4 manages 85% and
+  24%.
+- **The hard-fail rule fired.** Nemotron 3 Nano approved a payment-blocked invoice (a duplicate or
+  changed bank account) once on each invoice task, and those episodes scored 0.
+
+Reproduce a cell:
+
+```bash
+procurement-gym build --task invoice_agent --train 0 --validation 0 --test 200
+python scripts/eval_openai_compatible.py --task invoice_agent --data data/invoice_agent/test.jsonl \
+    --model openai/gpt-oss-20b --limit 200 --max-tokens 16000
+```
+
 ## Quickstart
 
 ```bash
 git clone https://github.com/prasanna513/procurement-gym && cd procurement-gym
 pip install -e ".[dev]"
-pytest                                                  # 41 tests, about a second
+pytest                                                  # 43 tests, a few seconds
 
 procurement-gym show --task invoice_agent --seed 7      # one dataset row
 procurement-gym build --task invoice_agent --train 5000 --validation 200 --test 500
@@ -119,8 +159,10 @@ python scripts/eval_openai_compatible.py --task invoice_agent \
     --data data/invoice_agent/test.jsonl --model openai/gpt-oss-20b --limit 200
 ```
 
-For `invoice_agent` the script runs the full tool loop (`procurement_gym.agent`) and logs
-reward, grade breakdown, turns and tool calls per episode.
+For `invoice_agent` the script runs the full tool loop (`procurement_gym.agent`). It logs reward,
+grade breakdown, turns, tool calls, tokens and, on OpenRouter, the provider-reported cost of every
+episode. If the provider runs out of credit, the run stops (exit code 3). `--resume` then reruns
+only the missing or failed episodes.
 
 ## Train
 

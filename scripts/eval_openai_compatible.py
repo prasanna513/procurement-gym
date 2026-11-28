@@ -26,7 +26,6 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -36,6 +35,11 @@ from procurement_gym.agent import run_invoice_episode  # noqa: E402
 from procurement_gym.rewards import score_detailed  # noqa: E402
 
 RETRYABLE = (408, 409, 429, 500, 502, 503, 504)
+EXIT_OUT_OF_CREDIT = 3
+
+
+class OutOfCredit(RuntimeError):
+    """The provider refused a request for lack of credit (HTTP 402)."""
 
 
 def chat(base_url: str, api_key: str, payload: dict, retries: int = 4) -> dict:
@@ -55,6 +59,11 @@ def chat(base_url: str, api_key: str, payload: dict, retries: int = 4) -> dict:
             if attempt == retries or error.get("code") not in RETRYABLE:
                 raise RuntimeError(f"no choices in response: {error or body}")
         except urllib.error.HTTPError as exc:
+            if exc.code == 402:
+                # Out of credit. Every later request would fail the same way, so the run stops
+                # rather than recording hundreds of failures.
+                detail = exc.read().decode(errors="replace")[:300]
+                raise OutOfCredit(f"HTTP 402: {detail}") from exc
             if exc.code not in RETRYABLE or attempt == retries:
                 detail = exc.read().decode(errors="replace")[:300]
                 raise RuntimeError(f"HTTP {exc.code}: {detail}") from exc
@@ -114,10 +123,13 @@ def make_policy(args: argparse.Namespace, meter: Meter):
     return policy
 
 
-def run_one(args: argparse.Namespace, row: dict) -> dict:
+def run_one(args: argparse.Namespace, row: dict, stop: threading.Event) -> dict:
+    """One episode. Returns a record, or {"skipped": True, ...} once the run has been stopped."""
     meter = Meter()
     policy = make_policy(args, meter)
     record: dict = {"id": row["id"], "difficulty": row["difficulty"]}
+    if stop.is_set():
+        return {**record, "skipped": True, "usage": meter.as_dict()}
     try:
         if args.task == "invoice_agent":
             result = run_invoice_episode(
@@ -139,6 +151,9 @@ def run_one(args: argparse.Namespace, row: dict) -> dict:
             reply = policy(row["prompt"], None)["content"]
             grade = score_detailed(args.task, reply, row["answer"])
             record.update({"reward": grade["reward"], "grade": grade, "completion": reply})
+    except OutOfCredit as exc:
+        stop.set()
+        return {**record, "skipped": True, "error": str(exc)[:500], "usage": meter.as_dict()}
     except Exception as exc:  # noqa: BLE001 - one failed episode must not end the run
         record.update({"reward": None, "error": f"{type(exc).__name__}: {exc}"[:500]})
     record["usage"] = meter.as_dict()
@@ -159,6 +174,11 @@ def main() -> None:
     parser.add_argument("--max-turns", type=int, default=10)
     parser.add_argument("--out", default="results/eval.jsonl")
     parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="keep the scored episodes already in --out and run only the missing or failed ones",
+    )
+    parser.add_argument(
         "--base-url", default=os.environ.get("OPENAI_BASE_URL", "https://openrouter.ai/api/v1")
     )
     parser.add_argument("--api-key", default=os.environ.get("OPENAI_API_KEY", ""))
@@ -169,45 +189,65 @@ def main() -> None:
     with open(args.data, encoding="utf-8") as src:
         rows = [json.loads(line) for _, line in zip(range(args.limit), src, strict=False)]
 
-    by_difficulty: dict[str, list[float]] = defaultdict(list)
-    totals = Meter()
-    errors = 0
-    lock = threading.Lock()
-    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    with open(args.out, "w", encoding="utf-8") as out, ThreadPoolExecutor(args.workers) as pool:
-        futures = [pool.submit(run_one, args, row) for row in rows]
+    out_path = Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    kept: list[dict] = []
+    if args.resume and out_path.exists():
+        wanted = {row["id"] for row in rows}
+        with out_path.open(encoding="utf-8") as fh:
+            kept = [
+                r for r in map(json.loads, fh) if r.get("reward") is not None and r["id"] in wanted
+            ]
+        done = {r["id"] for r in kept}
+        rows = [row for row in rows if row["id"] not in done]
+        print(f"resuming: {len(kept)} scored episodes kept, {len(rows)} to run")
+
+    stop = threading.Event()
+    this_run = Meter()
+    new_records: list[dict] = []
+    skipped = 0
+    with out_path.open("w", encoding="utf-8") as out, ThreadPoolExecutor(args.workers) as pool:
+        for record in kept:
+            out.write(json.dumps(record) + "\n")
+        futures = [pool.submit(run_one, args, row, stop) for row in rows]
         for future in as_completed(futures):
             record = future.result()
-            with lock:
-                out.write(json.dumps(record) + "\n")
-                out.flush()
-                usage = record["usage"]
-                totals.calls += usage["calls"]
-                totals.prompt_tokens += usage["prompt_tokens"]
-                totals.completion_tokens += usage["completion_tokens"]
-                totals.cost += usage["cost_usd"]
-                if record["reward"] is None:
-                    errors += 1
-                    print(f"{record['id']}  {record['difficulty']:<6}  ERROR {record['error']}")
-                    continue
-                by_difficulty[record["difficulty"]].append(record["reward"])
-                by_difficulty["all"].append(record["reward"])
+            usage = record["usage"]
+            this_run.calls += usage["calls"]
+            this_run.prompt_tokens += usage["prompt_tokens"]
+            this_run.completion_tokens += usage["completion_tokens"]
+            this_run.cost += usage["cost_usd"]
+            if record.get("skipped"):
+                skipped += 1
+                continue  # not written: a later --resume runs it
+            out.write(json.dumps(record) + "\n")
+            out.flush()
+            new_records.append(record)
+            if record["reward"] is None:
+                print(f"{record['id']}  {record['difficulty']:<6}  ERROR {record['error']}")
+            else:
                 print(f"{record['id']}  {record['difficulty']:<6}  reward={record['reward']:.3f}")
 
+    records = kept + new_records
+    scored = [r for r in records if r["reward"] is not None]
+    errors = len(records) - len(scored)
     print(f"\n{args.model} on {args.task}")
     for split in ("all", "easy", "medium", "hard"):
-        scores = by_difficulty.get(split)
+        scores = [r["reward"] for r in scored if split == "all" or r["difficulty"] == split]
         if scores:
             print(f"  {split:<6} n={len(scores):<4} mean reward {sum(scores) / len(scores):.3f}")
-    scored = len(rows) - errors
-    print(f"  errors {errors} of {len(rows)} episodes (excluded from the means)")
+    print(f"  errors {errors} of {len(records)} episodes (excluded from the means)")
     print(
-        f"  tokens: {totals.prompt_tokens:,} prompt + {totals.completion_tokens:,} completion "
-        f"over {totals.calls} calls"
+        f"  this run: {this_run.prompt_tokens:,} prompt + {this_run.completion_tokens:,} "
+        f"completion tokens over {this_run.calls} calls, provider-reported cost "
+        f"${this_run.cost:.4f}"
     )
-    if totals.cost:
-        per = totals.cost / max(scored, 1)
-        print(f"  provider-reported cost ${totals.cost:.4f} (${per:.5f} per scored episode)")
+    if stop.is_set():
+        print(
+            f"  STOPPED: the provider is out of credit; {skipped} episodes not run. "
+            "Add credit, then rerun with --resume."
+        )
+        sys.exit(EXIT_OUT_OF_CREDIT)
 
 
 if __name__ == "__main__":
