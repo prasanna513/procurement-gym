@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.venv/
+build/
+dist/
+
+# Generated splits are reproducible from seeds; only the samples are committed.
+data/*
+!data/sample/
+results/
+checkpoints/
+wandb/
