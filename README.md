@@ -1,0 +1,169 @@
+# procurement-gym
+
+Verifiable reinforcement-learning environments for procurement and accounts-payable agents.
+
+Procurement work runs on arithmetic, written policy and money that can be counted. A three-way
+match either reconciles or it does not; a discount either beats the cost of capital or it does
+not. That makes these workflows unusually well suited to RL with verifiable rewards: the reward
+is computed by code, exactly, instead of estimated by a rater. procurement-gym provides synthetic
+case generators with known ground truth, deterministic graders, a tool-use episode, scripted
+baselines that check the reward cannot be gamed, and adapters for
+[Halo](https://github.com/whitecircle/halo) and [TRL](https://github.com/huggingface/trl).
+
+The core package uses only the Python standard library.
+
+## Tasks
+
+| Task | Shape | The model must | Reward |
+|---|---|---|---|
+| `invoice_exceptions` | single turn | Match an invoice against its PO, goods receipts and contract; check charges, tax, duplicates and remit-to bank details; decide **APPROVE / HOLD / REJECT**; compute what is actually owed | 0.4 decision + 0.4 exception F1 + 0.2 payable amount. **0** for approving a duplicate or a changed bank account |
+| `invoice_agent` | multi-turn, tool use | Do the same review starting from the invoice alone, fetching the PO, receipts, contract, vendor master and invoice history through five tools | the same grade, per episode |
+| `early_payment` | single turn | Pick which approved invoices to pay early today: parse terms such as `2/10 Net 30`, check discount windows and holds, price each discount against the cost of capital, and pack the best set under a cash limit | 0.9 x net benefit captured / exact optimum + 0.1 reported benefit. **0** for paying an ineligible invoice or overspending |
+
+Each task comes with a written policy, given to the model as its system prompt
+([invoice](procurement_gym/tasks/invoice/prompts.py),
+[early payment](procurement_gym/tasks/early_payment/prompts.py)), and a reference solver that
+executes that policy exactly. Browse a few rows in [`data/sample/`](data/sample).
+
+## How ground truth is made
+
+1. **Build a consistent world.** A contract with a price list, tolerance, tax rate and allowed
+   charges; a PO priced from it; goods receipts; an invoice that bills exactly what was received.
+   Five tax and currency regimes (US, DE, NL, GB, IN), sixteen items with unit conversions, and
+   invented suppliers and banks.
+2. **Inject defects at known places.** Eight exception codes, up to three per invoice, each
+   recorded with the invoice line it lands on.
+3. **Add decoys.** Look-alikes that a careless reviewer flags and the policy accepts: an invoice
+   billed in boxes against a PO in eaches, a price inside the contract tolerance, a partial
+   delivery billed correctly, deliveries split across two receipts, an allowed freight charge, a
+   past invoice with the same amount but a different number, an IBAN printed with spaces,
+   invoice lines in a different order from the PO.
+4. **Re-derive the answer from the documents alone.** The reference solver never reads the
+   injected labels. The test suite requires it to reproduce them on 3,000 generated cases, every
+   clean invoice to be payable in full, and every code and decoy to occur. A solver variant that
+   drops the tolerance rule disagrees on exactly the 395 tolerance decoys, so the check has teeth.
+
+| Code | Level | Fires when |
+|---|---|---|
+| `UOM_MISMATCH` | line | the invoice unit is neither the PO unit nor a listed conversion |
+| `LINE_TOTAL_MISMATCH` | line | line total differs from quantity x price by more than 0.01 |
+| `QTY_EXCEEDS_RECEIPT` | line | billed quantity, in PO units, exceeds what was received across all receipts |
+| `PRICE_ABOVE_CONTRACT` | line | unit price, in PO units, exceeds contract price x (1 + tolerance) |
+| `UNAPPROVED_CHARGE` | header | a charge type the contract does not allow, or one above its cap |
+| `TAX_MISCALCULATED` | header | wrong rate, or tax amount off by more than 0.01 |
+| `DUPLICATE_INVOICE` | header | the invoice number is already in the supplier's history, after normalisation |
+| `BANK_DETAILS_CHANGED` | header | remit-to account or routing code differs from the vendor master |
+
+Over 3,000 generated invoices, 27% are clean, 61% end in HOLD and 12% in REJECT. Difficulty
+(easy / medium / hard) sets the number of lines, defects, decoys and history entries.
+
+## Rewards that resist shortcuts
+
+Mean reward of scripted policies on 1,000 test-split cases (`procurement-gym baselines`):
+
+**invoice_exceptions**
+
+| Policy | All | Easy | Medium | Hard |
+|---|---:|---:|---:|---:|
+| approve everything | 0.272 | 0.443 | 0.254 | 0.141 |
+| flag everything | 0.125 | 0.083 | 0.121 | 0.167 |
+| naive face-value matcher | 0.481 | 0.593 | 0.472 | 0.391 |
+| reference solver | 1.000 | 1.000 | 1.000 | 1.000 |
+
+**early_payment**
+
+| Policy | All | Easy | Medium | Hard |
+|---|---:|---:|---:|---:|
+| pay nothing | 0.123 | 0.133 | 0.131 | 0.103 |
+| take every discount (ignore cost of capital) | 0.791 | 0.813 | 0.777 | 0.788 |
+| right economics, blind to holds | 0.864 | 0.996 | 0.869 | 0.720 |
+| right economics, greedy packing | 0.993 | 0.996 | 0.997 | 0.986 |
+| reference solver (exact) | 1.000 | 1.000 | 1.000 | 1.000 |
+
+The naive matcher is roughly a first-pass rules engine: price and quantity on face values, no
+unit conversion, no tolerance, no tax, charge, duplicate or bank checks. It loses half the reward,
+and loses more as cases get harder. On early payment, a script that already knows every rule packs
+within 1% of the optimum. What that task tests is whether a model can *apply* the rules (day
+counts, terms, carry cost, holds), and the exact optimum keeps the score honest when it does.
+
+## Quickstart
+
+```bash
+git clone https://github.com/prasanna513/procurement-gym && cd procurement-gym
+pip install -e ".[dev]"
+pytest                                                  # 35 tests, under a second
+
+procurement-gym show --task invoice_agent --seed 7      # one dataset row
+procurement-gym build --task invoice_agent --train 5000 --validation 200 --test 500
+procurement-gym baselines --task invoice_exceptions --n 1000
+```
+
+`build` writes JSONL rows with `prompt`, `answer` (the reference, as JSON) and, for
+`invoice_agent`, `case` (the documents the tools serve). Splits come from disjoint seed ranges,
+and the same seed always yields the same case.
+
+Scoring a completion directly:
+
+```python
+from procurement_gym.rewards import score
+reward = score(row["task"], completion_text, row["answer"])   # float in [0, 1]
+```
+
+## Evaluate a model
+
+Any OpenAI-compatible endpoint (OpenRouter, a local vLLM or SGLang server):
+
+```bash
+export OPENAI_BASE_URL=https://openrouter.ai/api/v1 OPENAI_API_KEY=...
+python scripts/eval_openai_compatible.py --task invoice_agent \
+    --data data/invoice_agent/test.jsonl --model openai/gpt-oss-20b --limit 200
+```
+
+For `invoice_agent` the script runs the full tool loop (`procurement_gym.agent`) and logs
+reward, grade breakdown, turns and tool calls per episode.
+
+## Train
+
+**Halo, multi-turn (async GRPO with environments).**
+[`integrations/halo/procurement_gym_halo.py`](integrations/halo/procurement_gym_halo.py) is a
+`NativeToolUseEnvironment` subclass. It serves the five lookup tools from each episode's `case`,
+grades the final answer with procurement-gym's grader as the episode objective, and logs
+decision accuracy, exception F1, amount accuracy and blocked-payment approvals as rollout metrics.
+Register it in your Halo checkout (two lines, documented in the module), then launch with
+[`invoice-agent-qwen3-4b.yaml`](integrations/halo/invoice-agent-qwen3-4b.yaml).
+
+**TRL, single-turn GRPO.**
+[`integrations/trl/grpo_single_turn.py`](integrations/trl/grpo_single_turn.py) trains on
+`invoice_exceptions` or `early_payment` with procurement-gym's grader as the reward function:
+
+```bash
+pip install -e ".[trl]"
+procurement-gym build --task invoice_exceptions --train 2000 --validation 0 --test 200
+python integrations/trl/grpo_single_turn.py --model Qwen/Qwen3-1.7B \
+    --data data/invoice_exceptions/train.jsonl
+```
+
+## Layout
+
+```
+procurement_gym/
+  tasks/invoice/        generator, solver, policy prompts, grader, tools
+  tasks/early_payment/  generator, exact solver, policy prompt, grader
+  agent.py              framework-neutral tool-use episode loop
+  rewards.py            score(task, completion, answer)
+  dataset.py            JSONL splits for trainers
+  baselines.py          scripted policies used to audit the rewards
+integrations/halo/      Halo environment + training config
+integrations/trl/       TRL GRPO script
+scripts/                evaluation against OpenAI-compatible endpoints
+tests/                  generator/solver agreement, grader rules, episodes, datasets
+```
+
+## Roadmap
+
+Next task families and how each one is verified: [docs/task_catalog.md](docs/task_catalog.md).
+
+## License and data
+
+Apache-2.0. Every document is synthetic. Supplier names, banks and account numbers are assembled
+from generic word lists and random digits; any resemblance to a real company is coincidental.
