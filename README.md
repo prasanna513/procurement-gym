@@ -91,7 +91,7 @@ counts, terms, carry cost, holds), and the exact optimum keeps the score honest 
 ```bash
 git clone https://github.com/prasanna513/procurement-gym && cd procurement-gym
 pip install -e ".[dev]"
-pytest                                                  # 35 tests, under a second
+pytest                                                  # 38 tests, about a second
 
 procurement-gym show --task invoice_agent --seed 7      # one dataset row
 procurement-gym build --task invoice_agent --train 5000 --validation 200 --test 500

@@ -15,9 +15,9 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
-from procurement_gym.money import D
+from procurement_gym.money import D, parse_amount
 from procurement_gym.parsing import extract_json_object
 from procurement_gym.tasks.invoice.codes import DECISIONS, HEADER_CODES, PAYMENT_BLOCKING_CODES
 
@@ -41,6 +41,23 @@ class Grade:
         return asdict(self)
 
 
+def _line_number(value: object) -> int | None:
+    """An invoice line number from model output: a whole number (or its string), else None.
+
+    Floats such as 1e999 parse from JSON as infinity, and int() on them raises; a reward must
+    score such output 0, not crash the training step.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdigit() and len(value.strip()) <= 6:
+        return int(value.strip())
+    if isinstance(value, float) and value.is_integer() and abs(value) < 1e6:
+        return int(value)
+    return None
+
+
 def _exception_pairs(raw: object) -> set[tuple[str, int | None]] | None:
     if not isinstance(raw, list):
         return None
@@ -55,14 +72,7 @@ def _exception_pairs(raw: object) -> set[tuple[str, int | None]] | None:
         if not isinstance(code, str):
             return None
         code = code.strip().upper()
-        if code in HEADER_CODES or line is None or isinstance(line, bool):
-            line = None
-        else:
-            try:
-                line = int(line)
-            except (TypeError, ValueError):
-                line = None
-        pairs.add((code, line))
+        pairs.add((code, None if code in HEADER_CODES else _line_number(line)))
     return pairs
 
 
@@ -81,12 +91,7 @@ def grade(completion: object, truth: dict | str) -> Grade:
     decision = answer.get("decision")
     decision = decision.strip().upper() if isinstance(decision, str) else None
     predicted = _exception_pairs(answer.get("exceptions"))
-    try:
-        amount = D(answer.get("payable_amount"))
-        if not amount.is_finite():
-            raise InvalidOperation
-    except (InvalidOperation, TypeError, ValueError):
-        amount = None
+    amount = parse_amount(answer.get("payable_amount"))
     if decision not in DECISIONS or predicted is None or amount is None:
         return Grade(
             reward=0.0,

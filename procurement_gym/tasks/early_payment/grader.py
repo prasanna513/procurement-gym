@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
-from procurement_gym.money import CENT, D
+from procurement_gym.money import CENT, D, parse_amount
 from procurement_gym.parsing import extract_json_object
 from procurement_gym.tasks.early_payment.solver import eligible_invoices, solve
 
@@ -59,10 +59,8 @@ def grade(completion: object, documents: dict | str) -> Grade:
         ratio = max(0.0, float(value / best))
     else:
         ratio = 1.0 if not chosen else 0.0
-    try:
-        reported_ok = abs(D(answer.get("net_benefit")) - value) <= CENT
-    except (InvalidOperation, TypeError, ValueError):
-        reported_ok = False
+    reported = parse_amount(answer.get("net_benefit"))
+    reported_ok = reported is not None and abs(reported - value) <= CENT
     reward = 0.0 if value < 0 else 0.9 * ratio + 0.1 * reported_ok
     return Grade(
         reward=round(reward, 6),

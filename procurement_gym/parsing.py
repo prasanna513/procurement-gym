@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 from typing import Any
 
+# A real answer is a few hundred characters; anything this long is not one.
+MAX_ANSWER_CHARS = 20_000
+
 
 def _strip_reasoning(text: str) -> str:
     # Reasoning models emit <think>...</think> before the answer; only what follows the last
@@ -55,9 +58,13 @@ def extract_json_object(completion: Any) -> dict | None:
     if not isinstance(completion, str):
         return None
     for span in reversed(_balanced_objects(_strip_reasoning(completion))):
+        if len(span) > MAX_ANSWER_CHARS:
+            continue
         try:
             obj = json.loads(span)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
+            # JSONDecodeError is a ValueError; pathologically nested output raises
+            # RecursionError. Either way it is not an answer, and a reward must not crash.
             continue
         if isinstance(obj, dict):
             return obj
