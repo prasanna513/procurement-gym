@@ -85,6 +85,44 @@ def test_tools_answer_wrong_ids_and_bad_calls_in_text():
     )
 
 
+def test_an_empty_turn_is_nudged_not_graded():
+    """A provider can return a turn with no text and no tool call; the model gets another go."""
+    reviewer = _scripted_reviewer()
+    served = {"empty_sent": False}
+
+    def flaky(messages, tools):
+        if not served["empty_sent"] and any(m["role"] == "tool" for m in messages):
+            served["empty_sent"] = True
+            return {"content": "", "tool_calls": None}
+        return reviewer(messages, tools)
+
+    result = run_invoice_episode(generate_case(4).documents, flaky)
+    assert result.finished and result.reward == 1.0 and result.empty_turns == 1
+    assert any(
+        m["role"] == "user" and "nothing was recorded" in m["content"] for m in result.messages
+    )
+
+
+def test_endless_empty_turns_end_the_episode_unfinished():
+    result = run_invoice_episode(
+        generate_case(4).documents, lambda m, t: {"content": "  "}, max_empty_turn_recoveries=2
+    )
+    assert not result.finished and result.reward == 0.0 and result.empty_turns == 3
+    assert result.grade["feedback"] == "too many empty turns"
+
+
+def test_reasoning_is_carried_into_the_next_turn():
+    reviewer = _scripted_reviewer()
+    seen = []
+
+    def thinker(messages, tools):
+        seen.append([m.get("reasoning") for m in messages if m["role"] == "assistant"])
+        return {**reviewer(messages, tools), "reasoning": "fetch everything first"}
+
+    run_invoice_episode(generate_case(6).documents, thinker)
+    assert seen[-1] == ["fetch everything first"]
+
+
 def test_tool_schemas_are_valid_openai_functions():
     for tool in openai_tools():
         fn = tool["function"]
