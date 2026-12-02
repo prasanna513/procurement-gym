@@ -72,6 +72,24 @@ def test_invoice_grader_never_raises(task):
         assert score(task, text, answer) == 0.0
 
 
+def _duplicate_answers():
+    for value in HOSTILE_VALUES:
+        yield {"duplicates": value, "total_recoverable": 0}
+        yield {"duplicates": [], "total_recoverable": value}
+        yield {"duplicates": [value], "total_recoverable": 0}
+        yield {"duplicates": [{"payment_id": value, "duplicate_of": value}]}
+
+
+def test_duplicate_payments_grader_never_raises():
+    answer = dataset.row("duplicate_payments", 3)["answer"]
+    for candidate in _duplicate_answers():
+        text = json.dumps(candidate, allow_nan=True)
+        assert 0.0 <= score("duplicate_payments", text, answer) <= 1.0
+        assert 0.0 <= score("duplicate_payments", candidate, answer) <= 1.0
+    for text in [DEEP, "{" * 100_000, '{"duplicates": [' * 10_000, "x" * 1_000_000]:
+        assert score("duplicate_payments", text, answer) == 0.0
+
+
 def test_early_payment_grader_never_raises():
     answer = dataset.row("early_payment", 3)["answer"]
     for candidate in _payment_answers():

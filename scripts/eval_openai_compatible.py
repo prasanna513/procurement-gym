@@ -163,7 +163,9 @@ def run_one(args: argparse.Namespace, row: dict, stop: threading.Event) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "--task", required=True, choices=["invoice_exceptions", "invoice_agent", "early_payment"]
+        "--task",
+        required=True,
+        choices=["invoice_exceptions", "invoice_agent", "early_payment", "duplicate_payments"],
     )
     parser.add_argument("--data", required=True, help="a JSONL split written by `build`")
     parser.add_argument("--model", required=True)

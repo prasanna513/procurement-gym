@@ -19,11 +19,13 @@ The core package uses only the Python standard library.
 | `invoice_exceptions` | single turn | Match an invoice against its PO, goods receipts and contract; check charges, tax, duplicates and remit-to bank details; decide **APPROVE / HOLD / REJECT**; compute what is actually owed | 0.4 decision + 0.4 exception F1 + 0.2 payable amount. **0** for approving a duplicate or a changed bank account |
 | `invoice_agent` | multi-turn, tool use | Do the same review starting from the invoice alone, fetching the PO, receipts, contract, vendor master and invoice history through five tools | the same grade, per episode |
 | `early_payment` | single turn | Pick which approved invoices to pay early today: parse terms such as `2/10 Net 30`, check discount windows and holds, price each discount against the cost of capital, and pack the best set under a cash limit | 0.9 x net benefit captured / exact optimum + 0.1 reported benefit. **0** for paying an ineligible invoice or overspending |
+| `duplicate_payments` | single turn | Audit a company's paid-invoice ledger (15 to 120 payments) and vendor master: find every payment that paid a supplier invoice a second time, name the original, and total what can be recovered. Recurring fees, instalments, a credit note and re-bill, and the same number from another supplier are look-alikes, not duplicates | 0.8 x F1 over flagged payments, weighted by amount + 0.1 originals named + 0.1 recoverable total (right, and the sum of the answer's own flags). **0** for citing a payment that is not in the ledger |
 
 Each task comes with a written policy, given to the model as its system prompt
 ([invoice](procurement_gym/tasks/invoice/prompts.py),
-[early payment](procurement_gym/tasks/early_payment/prompts.py)), and a reference solver that
-executes that policy exactly. Browse a few rows in [`data/sample/`](data/sample).
+[early payment](procurement_gym/tasks/early_payment/prompts.py),
+[duplicate payments](procurement_gym/tasks/duplicate_payments/prompts.py)), and a reference solver
+that executes that policy exactly. Browse a few rows in [`data/sample/`](data/sample).
 
 ## How ground truth is made
 
@@ -57,6 +59,37 @@ executes that policy exactly. Browse a few rows in [`data/sample/`](data/sample)
 Over 3,000 generated invoices, 27% are clean, 61% end in HOLD and 12% in REJECT. Difficulty
 (easy / medium / hard) sets the number of lines, defects, decoys and history entries.
 
+### Duplicate payments
+
+A ledger is built the same way. It has suppliers with their own invoice-number series, several paying
+entities, POs, and payments 10 to 60 days after the invoice. Some suppliers are set up twice in the
+vendor master under one tax id. Duplicates are then planted, each a second payment of an invoice
+already paid:
+
+- the same number paid again, sometimes by another entity;
+- the number reformatted (`INV-004417` and `4417`);
+- two adjacent digits swapped;
+- an OCR misread (`4417` and `44I7`);
+- the invoice paid under the supplier's second vendor record.
+
+Look-alikes are planted beside them, and the policy accepts every one:
+
+- a monthly fee of the same amount;
+- equal instalments on one PO;
+- an invoice credited and then re-billed under the same number;
+- the same supplier's sequential numbers that happen to be transpositions but carry different
+  amounts;
+- the same invoice number from a different supplier;
+- a look-alike supplier name with a different tax id.
+
+About 18% of ledgers hold no duplicate at all. On 3,000 ledgers the reference solver reproduces
+every planted duplicate and the original it repeats.
+
+Six solver variants each drop one rule: credit notes, the amount check, tax-id matching,
+transpositions, OCR look-alikes, and the supplier check. On the first 1,500 of those ledgers, each
+variant changes its answer on exactly the ledgers that carry the look-alike or duplicate its rule
+exists for.
+
 ## Rewards that resist shortcuts
 
 Mean reward of scripted policies on 1,000 test-split cases (`procurement-gym baselines`):
@@ -68,6 +101,17 @@ Mean reward of scripted policies on 1,000 test-split cases (`procurement-gym bas
 | approve everything | 0.272 | 0.443 | 0.254 | 0.141 |
 | flag everything | 0.125 | 0.083 | 0.121 | 0.167 |
 | naive face-value matcher | 0.481 | 0.593 | 0.472 | 0.391 |
+| reference solver | 1.000 | 1.000 | 1.000 | 1.000 |
+
+**duplicate_payments**
+
+| Policy | All | Easy | Medium | Hard |
+|---|---:|---:|---:|---:|
+| flag nothing | 0.177 | 0.181 | 0.177 | 0.172 |
+| same supplier, same amount | 0.335 | 0.463 | 0.300 | 0.243 |
+| exact invoice number only | 0.289 | 0.473 | 0.246 | 0.147 |
+| fuzzy number match, amount ignored | 0.743 | 0.857 | 0.726 | 0.642 |
+| all rules except credit notes | 0.741 | 0.812 | 0.739 | 0.665 |
 | reference solver | 1.000 | 1.000 | 1.000 | 1.000 |
 
 **early_payment**
@@ -176,7 +220,8 @@ Register it in your Halo checkout (two lines, documented in the module), then la
 
 **TRL, single-turn GRPO.**
 [`integrations/trl/grpo_single_turn.py`](integrations/trl/grpo_single_turn.py) trains on
-`invoice_exceptions` or `early_payment` with procurement-gym's grader as the reward function:
+`invoice_exceptions`, `early_payment` or `duplicate_payments` with procurement-gym's grader as the
+reward function:
 
 ```bash
 pip install -e ".[trl]"
@@ -191,6 +236,7 @@ python integrations/trl/grpo_single_turn.py --model Qwen/Qwen3-1.7B \
 procurement_gym/
   tasks/invoice/        generator, solver, policy prompts, grader, tools
   tasks/early_payment/  generator, exact solver, policy prompt, grader
+  tasks/duplicate_payments/  ledger generator, solver, policy prompt, grader, shortcut policies
   agent.py              framework-neutral tool-use episode loop
   rewards.py            score(task, completion, answer)
   dataset.py            JSONL splits for trainers

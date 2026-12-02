@@ -10,7 +10,7 @@ of a multi-turn interaction.
 |---|---|---|---|
 | Invoice exception triage (three-way match) | **available** (`invoice_exceptions`, `invoice_agent`) | injected defects, re-derived by the reference solver | decision + exception F1 + payable amount; 0 for paying a blocked invoice |
 | Early-payment discount capture | **available** (`early_payment`) | exact optimum over eligible invoices | net benefit captured / optimum; 0 for an infeasible plan |
-| Duplicate-payment recovery | planned | near-duplicates injected into a paid-invoice ledger: transposed numbers, OCR swaps, credit-note reversals, same invoice under two vendor records | F1 over duplicate pairs, weighted by amount recovered |
+| Duplicate-payment recovery | **available** (`duplicate_payments`) | duplicates planted in a paid-invoice ledger (repeats, reformatted numbers, transposed digits, OCR misreads, the same invoice under a second vendor record) beside look-alikes the policy accepts (recurring fees, instalments, credit and re-bill, sequential transpositions, the same number from another supplier) | F1 over flagged payments, weighted by amount, + originals named + recoverable total; 0 for citing a payment not in the ledger |
 | RFQ bid normalisation and total cost of ownership | planned | bids in mixed currencies, units and Incoterms with freight, duty, lead-time and payment-term effects; TCO computed exactly | award correct + TCO within tolerance per bid |
 | Approval routing and split-PO detection | planned | a delegation-of-authority matrix; requisitions split below a threshold on purpose | required approver chain exact match; split groups F1 |
 | Rebate and volume-tier settlement | planned | tiered contract terms and a period of spend | rebate owed within 0.01 |

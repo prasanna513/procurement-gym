@@ -12,6 +12,7 @@ from decimal import Decimal
 
 from procurement_gym.money import D, as_number
 from procurement_gym.tasks import early_payment, invoice
+from procurement_gym.tasks.duplicate_payments import shortcuts as duplicate_payments_shortcuts
 from procurement_gym.tasks.invoice.codes import HEADER_CODES, LINE_CODES
 
 # ---- invoice exception triage -------------------------------------------------------------
@@ -124,6 +125,9 @@ EARLY_PAYMENT_BASELINES = {
 
 def evaluate(task: str, seeds: range) -> dict[str, dict[str, float]]:
     """Mean reward per baseline, overall and per difficulty."""
+    if task == "duplicate_payments":
+        # The shortcut policies live with the task: they reuse its rule set with one rule off.
+        return duplicate_payments_shortcuts.evaluate(seeds)
     totals: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
     for seed in seeds:
         if task == "invoice_exceptions":

@@ -15,7 +15,8 @@ import json
 from collections.abc import Iterator
 from pathlib import Path
 
-from procurement_gym.tasks import early_payment, invoice
+from procurement_gym.tasks import duplicate_payments, early_payment, invoice
+from procurement_gym.tasks.duplicate_payments import prompts as dup_prompts
 from procurement_gym.tasks.early_payment import prompts as pay_prompts
 from procurement_gym.tasks.invoice import prompts as inv_prompts
 
@@ -52,6 +53,15 @@ def row(task: str, seed: int) -> dict:
             "difficulty": run.difficulty,
             "prompt": pay_prompts.single_turn_messages(run.documents),
             "answer": json.dumps(reference),
+        }
+    if task == "duplicate_payments":
+        ledger = duplicate_payments.generate_case(seed)
+        return {
+            "id": ledger.case_id,
+            "task": task,
+            "difficulty": ledger.difficulty,
+            "prompt": dup_prompts.single_turn_messages(ledger.documents),
+            "answer": json.dumps(duplicate_payments.reference(ledger.documents)),
         }
     raise ValueError(f"unknown task {task!r}")
 

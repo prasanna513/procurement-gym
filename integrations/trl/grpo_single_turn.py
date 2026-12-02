@@ -33,7 +33,9 @@ def procurement_reward(completions, answer, task, **_) -> list[float]:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "--task", default="invoice_exceptions", choices=["invoice_exceptions", "early_payment"]
+        "--task",
+        default="invoice_exceptions",
+        choices=["invoice_exceptions", "early_payment", "duplicate_payments"],
     )
     parser.add_argument("--model", default="Qwen/Qwen3-1.7B")
     parser.add_argument("--data", required=True)

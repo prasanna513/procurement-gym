@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import json
 
-from procurement_gym.tasks import early_payment, invoice
+from procurement_gym.tasks import duplicate_payments, early_payment, invoice
 
-TASKS = ("invoice_exceptions", "invoice_agent", "early_payment")
+TASKS = ("invoice_exceptions", "invoice_agent", "early_payment", "duplicate_payments")
 
 
 def score_detailed(task: str, completion: object, answer: str | dict) -> dict:
@@ -19,6 +19,8 @@ def score_detailed(task: str, completion: object, answer: str | dict) -> dict:
         return invoice.grade(completion, reference).as_dict()
     if task == "early_payment":
         return early_payment.grade(completion, reference["documents"]).as_dict()
+    if task == "duplicate_payments":
+        return duplicate_payments.grade(completion, reference).as_dict()
     raise ValueError(f"unknown task {task!r}; expected one of {TASKS}")
 
 
