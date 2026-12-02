@@ -104,6 +104,7 @@ def make_policy(args: argparse.Namespace, meter: Meter):
 
     def policy(messages: list[dict], tools: list[dict] | None) -> dict:
         payload = {"model": args.model, "messages": messages, "temperature": args.temperature}
+        payload.update(args.extra_body)
         if args.max_tokens:
             payload["max_tokens"] = args.max_tokens
         if tools:
@@ -184,9 +185,22 @@ def main() -> None:
         "--base-url", default=os.environ.get("OPENAI_BASE_URL", "https://openrouter.ai/api/v1")
     )
     parser.add_argument("--api-key", default=os.environ.get("OPENAI_API_KEY", ""))
+    parser.add_argument(
+        "--extra-body",
+        default="{}",
+        help='JSON object merged into every request, e.g. \'{"reasoning": {"enabled": true}}\' '
+        "to turn a model's thinking on. Base and trained models must be measured with the same "
+        "settings, so record this next to every number it produces.",
+    )
     args = parser.parse_args()
     if not args.api_key:
         parser.error("set OPENAI_API_KEY or pass --api-key")
+    try:
+        args.extra_body = json.loads(args.extra_body)
+    except ValueError as exc:
+        parser.error(f"--extra-body is not JSON: {exc}")
+    if not isinstance(args.extra_body, dict):
+        parser.error("--extra-body must be a JSON object")
 
     with open(args.data, encoding="utf-8") as src:
         rows = [json.loads(line) for _, line in zip(range(args.limit), src, strict=False)]

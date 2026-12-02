@@ -133,3 +133,35 @@ def test_resume_retries_errored_episodes(tmp_path, monkeypatch):
     assert _run(module, monkeypatch, argv) == 0
     final = [json.loads(line) for line in out.read_text().splitlines()]
     assert len(final) == 2 and all(r["reward"] == 1.0 for r in final)
+
+
+def test_extra_body_reaches_every_request(tmp_path, monkeypatch):
+    rows = [dataset.row("duplicate_payments", seed) for seed in range(2)]
+    data = tmp_path / "test.jsonl"
+    data.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    out = tmp_path / "out.jsonl"
+    module = _load_script()
+    payloads: list[dict] = []
+
+    def chat(base_url, api_key, payload, retries=4):
+        payloads.append(payload)
+        content = payload["messages"][-1]["content"]
+        row = next(r for r in rows if r["prompt"][-1]["content"] == content)
+        return {"choices": [{"message": {"content": row["answer"]}}], "usage": {}}
+
+    monkeypatch.setattr(module, "chat", chat)
+    argv = ["--task", "duplicate_payments", "--data", str(data), "--model", "fake"]
+    argv += ["--limit", "2", "--workers", "1", "--out", str(out), "--api-key", "k"]
+    argv += ["--extra-body", '{"reasoning": {"enabled": true}}']
+    assert _run(module, monkeypatch, argv) == 0
+    assert len(payloads) == 2
+    assert all(p["reasoning"] == {"enabled": True} for p in payloads)
+    final = [json.loads(line) for line in out.read_text().splitlines()]
+    assert all(r["reward"] == 1.0 for r in final)
+
+
+def test_extra_body_must_be_a_json_object(tmp_path, monkeypatch):
+    module = _load_script()
+    argv = ["--task", "duplicate_payments", "--data", "x", "--model", "fake", "--api-key", "k"]
+    assert _run(module, monkeypatch, [*argv, "--extra-body", "[1]"]) == 2
+    assert _run(module, monkeypatch, [*argv, "--extra-body", "not json"]) == 2
