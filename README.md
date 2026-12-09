@@ -20,6 +20,9 @@ The core package uses only the Python standard library.
 | `invoice_agent` | multi-turn, tool use | Do the same review starting from the invoice alone, fetching the PO, receipts, contract, vendor master and invoice history through five tools | the same grade, per episode |
 | `early_payment` | single turn | Pick which approved invoices to pay early today: parse terms such as `2/10 Net 30`, check discount windows and holds, price each discount against the cost of capital, and pack the best set under a cash limit | 0.9 x net benefit captured / exact optimum + 0.1 reported benefit. **0** for paying an ineligible invoice or overspending |
 | `duplicate_payments` | single turn | Audit a company's paid-invoice ledger (15 to 120 payments) and vendor master: find every payment that paid a supplier invoice a second time, name the original, and total what can be recovered. Recurring fees, instalments, a credit note and re-bill, and the same number from another supplier are look-alikes, not duplicates | 0.8 x F1 over flagged payments, weighted by amount + 0.1 originals named + 0.1 recoverable total (right, and the sum of the answer's own flags). **0** for citing a payment that is not in the ledger |
+| `expense_audit` | single turn | Review a single corporate card/expense transaction against 8 spend-policy fraud rules (duplicate receipts, 3-day split purchases, missing receipts over $75, receipt mismatches, blocked MCCs, meal caps, self-approval, shell-vendor payout accounts) | 0.5 decision + 0.4 flag F1 + 0.1 valid flag names. **0** for approving a `REJECT` fraud |
+| `expense_statement` | single turn | Audit a full monthly card statement (8–30 transactions) with positional history against all 8 spend-policy rules | F1 over `(txn_id, flag)` findings (optional severity-weighted F1 and critical-miss hard fail). **0** for citing a fabricated `txn_id` |
+| `expense_statement_agent` | multi-turn, tool use | Audit the monthly statement starting from the header alone, fetching transactions, receipts, approvals, vendor records, employee directory and prior history through 6 tools | same deterministic statement grader per episode |
 
 Each task comes with a written policy, given to the model as its system prompt
 ([invoice](procurement_gym/tasks/invoice/prompts.py),
@@ -237,14 +240,30 @@ procurement_gym/
   tasks/invoice/        generator, solver, policy prompts, grader, tools
   tasks/early_payment/  generator, exact solver, policy prompt, grader
   tasks/duplicate_payments/  ledger generator, solver, policy prompt, grader, shortcut policies
+  tasks/expense_audit/  single-txn, monthly statement, and multi-turn tool-use fraud audit
+  tasks/spend_classification/  WIP house spend taxonomy
+  quality/              Living Quality Gate (QC-01..QC-25, RLNVR validators, audit runner)
   agent.py              framework-neutral tool-use episode loop
   rewards.py            score(task, completion, answer)
-  dataset.py            JSONL splits for trainers
+  dataset.py            JSONL splits for trainers (train/validation/test/sealed_holdout)
   baselines.py          scripted policies used to audit the rewards
 integrations/halo/      Halo environment + training config
 integrations/trl/       TRL GRPO script
 scripts/                evaluation against OpenAI-compatible endpoints
-tests/                  generator/solver agreement, grader rules, episodes, datasets
+tests/                  generator/solver agreement, grader rules, quality gate, episodes
+checks.md               living RL environment quality checklist (QC-01..QC-25)
+AGENTS.md               contributor & coding-agent quality gate rules
+```
+
+## Quality gate
+
+Every task registered in `procurement-gym` must pass the automated Living Quality Gate documented
+in [`checks.md`](checks.md) and enforced by [`tests/test_quality_gate.py`](tests/test_quality_gate.py):
+
+```bash
+ruff check .
+python3 -m pytest -q
+python3 -m procurement_gym audit --strict
 ```
 
 ## Roadmap

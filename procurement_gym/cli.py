@@ -3,15 +3,18 @@
 procurement-gym build --task invoice_exceptions --train 5000 --validation 200 --test 500
 procurement-gym baselines --task invoice_exceptions --n 1000
 procurement-gym show --task invoice_agent --seed 7
+procurement-gym audit --strict
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 from procurement_gym import baselines, dataset
+from procurement_gym.quality import audit_all, format_report
 from procurement_gym.rewards import TASKS
 
 
@@ -38,6 +41,19 @@ def _show(args: argparse.Namespace) -> None:
     print(json.dumps(dataset.row(args.task, args.seed), indent=2))
 
 
+def _audit(args: argparse.Namespace) -> None:
+    tasks = (args.task,) if args.task else TASKS
+    report = audit_all(tasks, n=args.n, include_slow=not args.fast)
+    if args.json:
+        payload = {t: [r.as_dict() for r in res] for t, res in report.items()}
+        print(json.dumps(payload, indent=2))
+    else:
+        print(format_report(report))
+    has_fail = any(r.status == "FAIL" for res in report.values() for r in res)
+    if args.strict and has_fail:
+        sys.exit(1)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="procurement-gym")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -60,6 +76,14 @@ def main(argv: list[str] | None = None) -> None:
     show.add_argument("--task", choices=TASKS, required=True)
     show.add_argument("--seed", type=int, default=0)
     show.set_defaults(func=_show)
+
+    aud = sub.add_parser("audit", help="run the RL environment quality gate across tasks")
+    aud.add_argument("--task", choices=TASKS, default=None, help="single task (default: all)")
+    aud.add_argument("--n", type=int, default=30, help="cases per task for baseline/spread checks")
+    aud.add_argument("--fast", action="store_true", help="skip slower rule-ablation/leakage probes")
+    aud.add_argument("--json", action="store_true", help="emit machine-readable JSON scorecard")
+    aud.add_argument("--strict", action="store_true", help="exit non-zero if any check fails")
+    aud.set_defaults(func=_audit)
 
     args = parser.parse_args(argv)
     args.func(args)

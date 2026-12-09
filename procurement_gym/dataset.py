@@ -15,12 +15,17 @@ import json
 from collections.abc import Iterator
 from pathlib import Path
 
-from procurement_gym.tasks import duplicate_payments, early_payment, invoice
+from procurement_gym.tasks import duplicate_payments, early_payment, expense_audit, invoice
 from procurement_gym.tasks.duplicate_payments import prompts as dup_prompts
 from procurement_gym.tasks.early_payment import prompts as pay_prompts
 from procurement_gym.tasks.invoice import prompts as inv_prompts
 
-SPLIT_SEED_BASE = {"train": 0, "validation": 10_000_000, "test": 20_000_000}
+SPLIT_SEED_BASE = {
+    "train": 0,
+    "validation": 10_000_000,
+    "test": 20_000_000,
+    "sealed_holdout": 30_000_000,
+}
 
 
 def _public_truth(truth: dict) -> dict:
@@ -62,6 +67,42 @@ def row(task: str, seed: int) -> dict:
             "difficulty": ledger.difficulty,
             "prompt": dup_prompts.single_turn_messages(ledger.documents),
             "answer": json.dumps(duplicate_payments.reference(ledger.documents)),
+        }
+    if task == "expense_audit":
+        item = expense_audit.generate(seed)
+        truth = expense_audit.solve(item["case"])
+        return {
+            "id": f"exp-{seed}",
+            "task": task,
+            "difficulty": item["meta"]["difficulty"],
+            "prompt": [
+                {"role": "system", "content": expense_audit.SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": "Review this transaction against the spend policy.\n\n"
+                    + json.dumps(item["case"], indent=1),
+                },
+            ],
+            "answer": json.dumps(truth),
+        }
+    if task == "expense_statement":
+        raw = expense_audit.make_statement_row(seed)
+        return {
+            "id": f"stmt-{seed}",
+            "task": task,
+            "difficulty": raw["difficulty"],
+            "prompt": raw["messages"],
+            "answer": json.dumps(raw["answer"]),
+        }
+    if task == "expense_statement_agent":
+        raw = expense_audit.make_agent_row(seed)
+        return {
+            "id": f"stmt-agent-{seed}",
+            "task": task,
+            "difficulty": raw["difficulty"],
+            "prompt": raw["prompt"],
+            "answer": raw["answer"],
+            "case": raw["statement"],
         }
     raise ValueError(f"unknown task {task!r}")
 

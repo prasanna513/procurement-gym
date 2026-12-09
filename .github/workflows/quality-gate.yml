@@ -1,0 +1,23 @@
+name: RL Environment Quality Gate
+
+on:
+  push:
+    branches: [main, fraud-and-spend-tasks]
+  pull_request:
+
+jobs:
+  quality-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dev dependencies
+        run: pip install -e ".[dev]"
+      - name: Lint with ruff
+        run: ruff check .
+      - name: Run pytest (including Living Quality Gate)
+        run: python3 -m pytest -q
+      - name: Run full CLI quality audit
+        run: python3 -m procurement_gym audit --n 30 --strict

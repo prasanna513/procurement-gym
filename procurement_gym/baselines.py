@@ -11,7 +11,7 @@ from collections import defaultdict
 from decimal import Decimal
 
 from procurement_gym.money import D, as_number
-from procurement_gym.tasks import early_payment, invoice
+from procurement_gym.tasks import early_payment, expense_audit, invoice
 from procurement_gym.tasks.duplicate_payments import shortcuts as duplicate_payments_shortcuts
 from procurement_gym.tasks.invoice.codes import HEADER_CODES, LINE_CODES
 
@@ -128,6 +128,10 @@ def evaluate(task: str, seeds: range) -> dict[str, dict[str, float]]:
     if task == "duplicate_payments":
         # The shortcut policies live with the task: they reuse its rule set with one rule off.
         return duplicate_payments_shortcuts.evaluate(seeds)
+    if task == "expense_audit":
+        return expense_audit.evaluate_single(seeds)
+    if task in ("expense_statement", "expense_statement_agent"):
+        return expense_audit.evaluate_statement(seeds)
     totals: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
     for seed in seeds:
         if task == "invoice_exceptions":
